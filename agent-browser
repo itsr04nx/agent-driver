@@ -1,0 +1,137 @@
+#!/usr/bin/env bash
+# GUI (+ full DOM Playwright) driver for ff-rohan.
+# Run on the host (a1). It talks to the container via docker exec and keeps
+# the browser gateway's idle timer from stopping the session while active.
+set -euo pipefail
+
+CONTAINER="${FF_CONTAINER:-ff-rohan}"
+USER_UID=1000
+GATEWAY_DB="/home/ubuntu/Workspace/browser/data/gateway.db"
+DRIVER_DIR="/config/agent-driver"
+HOST_SHOT_DIR="${HOST_SHOT_DIR:-/tmp/opencode/browser}"
+CONTAINER_SCRIPTS="$DRIVER_DIR/scripts"
+
+touch_last_seen() {
+  python3 - <<'PY' >/dev/null 2>&1 || true
+import sqlite3, time
+p='/home/ubuntu/Workspace/browser/data/gateway.db'
+c=sqlite3.connect(p)
+c.execute("UPDATE sessions SET last_seen=? WHERE username='rohan'", (int(time.time()),))
+c.commit(); c.close()
+PY
+}
+
+C_ENV=(
+  -i
+  -u 1000
+  -e HOME=/config
+  -e XDG_RUNTIME_DIR=/config/.XDG
+  -e WAYLAND_DISPLAY=wayland-0
+  -e PYTHONPATH=/config/agent-driver/pylibs
+  -e PLAYWRIGHT_BROWSERS_PATH=/config/agent-driver/browsers
+)
+
+ensure_runtime() {
+  # Re-install lightweight X11/Wayland screenshot/input helpers if the
+  # container was recreated from the base image. Playwright lives in /config.
+  if ! docker exec "$CONTAINER" sh -c 'command -v grim >/dev/null && command -v wlrctl >/dev/null && command -v xvfb-run >/dev/null' 2>/dev/null; then
+    docker exec "$CONTAINER" sh -c '
+      export DEBIAN_FRONTEND=noninteractive
+      apt-get update -qq
+      apt-get install -y -qq grim wlrctl xvfb >/dev/null
+    '
+  fi
+  if ! docker exec "$CONTAINER" test -f /config/agent-driver/pylibs/playwright/__init__.py; then
+    echo "Playwright runtime missing in /config/agent-driver; re-install required." >&2
+    exit 1
+  fi
+}
+
+start_browser() {
+  touch_last_seen
+  ensure_runtime
+  if [ "$(docker inspect -f '{{.State.Status}}' "$CONTAINER")" != "running" ]; then
+    docker start "$CONTAINER" >/dev/null
+  fi
+  for _ in $(seq 1 30); do
+    if docker exec "$CONTAINER" sh -c 'pgrep -x firefox >/dev/null' 2>/dev/null; then
+      break
+    fi
+    sleep 2
+  done
+  touch_last_seen
+  docker exec "$CONTAINER" sh -c 'pgrep -x firefox >/dev/null' && echo "ff-rohan browser running" || {
+    echo "ff-rohan did not launch firefox" >&2; exit 1;
+  }
+}
+
+gui_shot() {
+  local dest="${1:-$HOST_SHOT_DIR/gui-latest.png}"
+  touch_last_seen
+  mkdir -p "$(dirname "$dest")"
+  docker exec "${C_ENV[@]}" "$CONTAINER" grim /config/agent-driver/screenshots/gui-latest.png
+  docker cp "$CONTAINER:/config/agent-driver/screenshots/gui-latest.png" "$dest" >/dev/null
+  echo "$dest"
+}
+
+gui_open() {
+  local url="$1"
+  touch_last_seen
+  docker exec "${C_ENV[@]}" "$CONTAINER" wtype -M ctrl -k l -m ctrl
+  sleep 0.4
+  docker exec "${C_ENV[@]}" "$CONTAINER" wtype "$url"
+  docker exec "${C_ENV[@]}" "$CONTAINER" wtype -k Return
+  touch_last_seen
+}
+
+gui_key() {
+  touch_last_seen
+  docker exec "${C_ENV[@]}" "$CONTAINER" wtype -k "$1"
+}
+
+gui_type() {
+  touch_last_seen
+  docker exec "${C_ENV[@]}" "$CONTAINER" wtype "$1"
+}
+
+pwctl() {
+  touch_last_seen
+  ensure_runtime
+  docker exec "${C_ENV[@]}" "$CONTAINER" python3 /config/agent-driver/scripts/pwctl.py "$@"
+  touch_last_seen
+}
+
+usage() {
+  cat <<'EOF'
+Usage: agent-browser <command> [args]
+
+  start                     Start ff-rohan if needed and keep it active
+  shot [dest.png]           Screenshot the live GUI Firefox (default /tmp/opencode/browser/gui-latest.png)
+  open <url>                Type URL into live Firefox address bar and press Enter
+  key <xkb-key>             Send key to live Firefox (e.g. Return, Escape, Tab)
+  type <text>               Type text into focused element in live Firefox
+  pw <pwctl args...>        Run Playwright DOM automation (goto/text/content/eval/click/fill/screenshot/run/...)
+  sync-profile              Copy current Firefox profile into Playwright profile (after GUI login)
+EOF
+}
+
+cmd="${1:-}"
+shift || true
+case "$cmd" in
+  start) start_browser ;;
+  shot) gui_shot "${1:-$HOST_SHOT_DIR/gui-latest.png}" ;;
+  open) gui_open "$1" ;;
+  key) gui_key "$1" ;;
+  type) gui_type "$1" ;;
+  pw) pwctl "$@" ;;
+  sync-profile)
+    touch_last_seen
+    docker exec "$CONTAINER" bash /config/agent-driver/scripts/sync-profile.sh
+    touch_last_seen
+    ;;
+  status)
+    docker inspect -f 'container={{.State.Status}} started={{.State.StartedAt}}' "$CONTAINER"
+    docker exec "$CONTAINER" sh -c 'pgrep -x firefox >/dev/null' && echo "firefox=running" || echo "firefox=stopped"
+    ;;
+  *) usage; exit 2 ;;
+esac

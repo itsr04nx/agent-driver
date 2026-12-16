@@ -1,0 +1,17 @@
+[
+  {
+    "email": "candidate@example.com",
+    "label": "candidate_short",
+    "verdict": "MUST_HIRE",
+    "final_feedback": "Must Hire (>= 200 chars required for R1 Python). Summarize years of relevant experience, core architectural/coding performance, and communication clarity.",
+    "evals": [
+      {
+        "match": "unique substring of question description",
+        "key": "qid_ShortName",
+        "checks": ["Excellent"],
+        "rating": "Excellent",
+        "feedback": ">= 50 chars required per question. Cite factual observations from the call clearly WITHOUT including any transcript timestamps or timings."
+      }
+    ]
+  }
+]

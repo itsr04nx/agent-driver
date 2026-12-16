@@ -1,0 +1,24 @@
+#!/usr/bin/env bash
+# Ninja Automation Revamped — Host CLI entrypoint for MS Teams + InterviewNinja
+set -euo pipefail
+CONTAINER="${FF_CONTAINER:-ff-rohan}"
+GATEWAY_DB="/home/ubuntu/Workspace/browser/data/gateway.db"
+
+touch_last_seen() {
+  python3 -c "import sqlite3,time; c=sqlite3.connect(\"$GATEWAY_DB\"); c.execute(\"UPDATE sessions SET last_seen=? WHERE username=\x27rohan\x27\",(int(time.time()),)); c.commit(); c.close()" >/dev/null 2>&1 || true
+}
+
+if [ "${1:-}" = "sync-profile" ]; then
+  touch_last_seen
+  docker exec "$CONTAINER" bash /config/agent-driver/scripts/sync-profile.sh
+  touch_last_seen
+  exit 0
+fi
+
+touch_last_seen
+docker exec -i -u 1000 \
+  -e HOME=/config \
+  -e PYTHONPATH=/config/agent-driver/pylibs:/config/agent-driver/ninja-automation-revamped \
+  -e PLAYWRIGHT_BROWSERS_PATH=/config/agent-driver/browsers \
+  "$CONTAINER" python3 /config/agent-driver/ninja-automation-revamped/ninja_cli.py "$@"
+touch_last_seen
